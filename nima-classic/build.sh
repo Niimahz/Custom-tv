@@ -118,11 +118,11 @@ final class TankMaintenance {
   else cmd="pm uninstall --user 0 "+pkg;
   cmd="if [ \"$(id -u)\" = 0 ]; then echo NIMA_ROOT_CONFIRMED; "+cmd+"; sync; echo NIMA_ACTION_DONE; else echo NIMA_ROOT_NOT_OBTAINED; fi";
   if(!p.edit().putString("attempt_boot",boot).commit())return "Cannot store safety marker. No changes made.";
-  Process process=null;
+  java.lang.Process process=null;
   File log=new File(c.getFilesDir(),"maintenance.log");log.delete();
   try{
    process=new ProcessBuilder(bin.getAbsolutePath(),"-c",cmd).redirectErrorStream(true).start();
-   final Process pr=process;
+   final java.lang.Process pr=process;
    Thread reader=new Thread(()->{try(InputStream in=pr.getInputStream();FileOutputStream out=new FileOutputStream(log)){byte[] b=new byte[2048];int n,total=0;while((n=in.read(b))!=-1){if(total<262144)out.write(b,0,Math.min(n,262144-total));total+=n;}}catch(IOException ignored){}});
    reader.start();
    long end=SystemClock.elapsedRealtime()+65000;boolean exited=false;
