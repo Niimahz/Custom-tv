@@ -23,9 +23,14 @@ jobs:
           if [ ! -f "$SDK/platforms/android-35/android.jar" ] || [ ! -x "$SDK/build-tools/35.0.0/aapt" ]; then
             "$SDK/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'build-tools;35.0.0'
           fi
+      - name: Ensure image encoder
+        run: python3 -c 'import PIL' || python3 -m pip install --break-system-packages Pillow
       - run: bash nima-classic/build.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: NimaTV-Classic-1.0
-          path: nima-classic/out/NimaTV-Classic-1.0.apk
+          name: NimaTV-Classic-1.1
+          path: |
+            nima-classic/out/NimaTV-Classic-1.1.apk
+            nima-classic/HOME-SETUP.md
+            nima-classic/README.md
           if-no-files-found: error
