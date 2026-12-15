@@ -150,13 +150,13 @@ public class Home extends Activity {
   new AlertDialog.Builder(this).setTitle("All apps").setItems(names,(d,w)->launch(apps.get(w))).setNegativeButton("Back",null).show();
  }
  void settings(){
-  String[] opts={"Choose home apps","Display profiles","Global default size","Home screen size","Reset display to 100%","Enable Home button redirect","Accessibility / Home bridge","Fire TV settings","Appearance","Hidden apps","Manage installed apps","Default Home setup","About"};
+  String[] opts={"Choose home apps","Display profiles","Global default size","Home screen size","Reset display to 100%","Enable Home button redirect","Accessibility / Home bridge","Fire TV settings","Appearance","Hidden apps","Manage installed apps","Default Home setup","Performance mode","About"};
   new AlertDialog.Builder(this).setTitle("Nima TV Settings").setItems(opts,(d,w)->{
    switch(w){
     case 0:choose();break;case 1:profiles();break;case 2:profile("global","Global default");break;case 3:profile(getPackageName(),"Home");break;
     case 4:Frame.lastP=-1;if(Frame.apply(this,100)){SharedPreferences.Editor ed=prefs.edit();for(String k:prefs.getAll().keySet())if(k.startsWith("scale:"))ed.remove(k);ed.putInt("scale:global",100).apply();toast("Reset complete");}else toast(Frame.error);break;
     case 5:boolean enable=!prefs.getBoolean("redirect",false);prefs.edit().putBoolean("redirect",enable).apply();toast("Home redirect "+(enable?"ON — enable accessibility bridge":"OFF"));break;
-    case 6:openSettings(Settings.ACTION_ACCESSIBILITY_SETTINGS);break;case 7:openSettings(Settings.ACTION_SETTINGS);break;case 8:appearance();break;case 9:manageHidden();break;case 10:manageInstalled();break;case 11:homeSetup();break;
+    case 6:openSettings(Settings.ACTION_ACCESSIBILITY_SETTINGS);break;case 7:openSettings(Settings.ACTION_SETTINGS);break;case 8:appearance();break;case 9:manageHidden();break;case 10:manageInstalled();break;case 11:homeSetup();break;case 12:performance();break;
     default:new AlertDialog.Builder(this).setTitle("Nima TV Classic 1.1").setMessage("Native launcher for Fire OS 5. Frame profiles use legacy overscan and require ADB WRITE_SECURE_SETTINGS. Some full-screen apps ignore overscan. Optional accessibility bridge uses window-state events only.").setPositiveButton("OK",null).show();
    }
   }).setNegativeButton("Back",null).show();
@@ -189,7 +189,7 @@ public class Home extends Activity {
  }
  void copy(String title,String cmd){
   ((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText(title,cmd));
-  new AlertDialog.Builder(this).setTitle(title).setMessage(cmd+"\n\nCopied. Run in an authorized ADB shell. No changes have been made yet.").setPositiveButton("OK",null).show();
+  new AlertDialog.Builder(this).setTitle(title).setMessage(cmd+"\n\nCopied. Run in an authorized privileged shell if required. No changes have been made yet.").setPositiveButton("OK",null).show();
  }
  void info(String p){try{startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,android.net.Uri.parse("package:"+p)));}catch(Exception e){toast("App info unavailable");}}
  void uninstall(String p){try{startActivity(new Intent(Intent.ACTION_DELETE,android.net.Uri.parse("package:"+p)));}catch(Exception e){toast("Uninstall not available");}}
@@ -206,11 +206,17 @@ public class Home extends Activity {
  void packageMenu(ApplicationInfo a){
   final String p=a.packageName;final boolean system=(a.flags&ApplicationInfo.FLAG_SYSTEM)!=0;
   String name=getPackageManager().getApplicationLabel(a).toString();
-  final boolean optional=p.matches("[a-zA-Z0-9_.]+")&&(p.equals("com.amazon.avod")||p.equals("com.amazon.avod.thirdpartyclient")||p.equals("com.amazon.tahoe")||p.equals("com.amazon.kids")||p.equals("com.amazon.tv.freetime"));
+  final boolean optional=p.matches("[a-zA-Z0-9_.]+")&&(p.equals("com.amazon.tahoe")||p.equals("com.amazon.kids")||p.equals("com.amazon.tv.freetime"));
   ArrayList<String> ops=new ArrayList<String>();ops.add("App info");ops.add("Hide from Nima TV");
   if(!system&&!p.equals(getPackageName()))ops.add("Uninstall");
-  if(optional){ops.add("Disable for user 0 (ADB)");ops.add("Restore / enable (ADB)");}
-  new AlertDialog.Builder(this).setTitle(name).setItems(ops.toArray(new String[0]),(d,w)->{String op=ops.get(w);if(op.equals("App info"))info(p);else if(op.equals("Hide from Nima TV"))hide(p);else if(op.equals("Uninstall"))uninstall(p);else if(op.startsWith("Disable"))new AlertDialog.Builder(this).setTitle("Disable "+name+"?").setMessage("This can affect related Amazon features. Restore with pm enable "+p+".").setPositiveButton("Show command",(x,y)->copy("Disable app","pm disable-user --user 0 "+p)).setNegativeButton("Cancel",null).show();else copy("Restore app","pm enable "+p);}).setNegativeButton("Back",null).show();
+  if(optional){ops.add("Disable (privileged shell)");ops.add("Restore / enable (ADB)");}
+  new AlertDialog.Builder(this).setTitle(name).setItems(ops.toArray(new String[0]),(d,w)->{String op=ops.get(w);if(op.equals("App info"))info(p);else if(op.equals("Hide from Nima TV"))hide(p);else if(op.equals("Uninstall"))uninstall(p);else if(op.startsWith("Disable"))new AlertDialog.Builder(this).setTitle("Disable "+name+"?").setMessage("This can affect related Amazon features. Restore with pm enable "+p+".").setPositiveButton("Show command",(x,y)->copy("Disable app","pm disable "+p)).setNegativeButton("Cancel",null).show();else copy("Restore app","pm enable "+p);}).setNegativeButton("Back",null).show();
+ }
+ void performance(){
+  new AlertDialog.Builder(this).setTitle("Performance mode").setMessage("Disable Android window and transition animations. No apps or services will be removed.").setPositiveButton("Enable",(d,w)->animationScales("0")).setNeutralButton("Restore 1x",(d,w)->animationScales("1")).setNegativeButton("Cancel",null).show();
+ }
+ void animationScales(String value){
+  try{boolean ok=true;for(String k:new String[]{"window_animation_scale","transition_animation_scale","animator_duration_scale"})ok=Settings.Global.putString(getContentResolver(),k,value)&&ok;toast(ok?"Animation settings saved":"Permission needed");}catch(Exception e){toast("Grant WRITE_SECURE_SETTINGS via ADB first");}
  }
  void homeSetup(){
   String[] opts={"Try standard Home chooser","Enable optional Home redirect","Open accessibility settings","Permanent Home setup instructions","Restore instructions"};
