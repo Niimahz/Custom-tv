@@ -3,9 +3,10 @@ set -euo pipefail
 cd "$(dirname "$0")"
 mkdir -p src/nima/tv/classic res/xml res/drawable assets out classes dex
 cat > AndroidManifest.xml <<'EOF'
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="nima.tv.classic" android:versionCode="11" android:versionName="1.1">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="nima.tv.classic" android:versionCode="12" android:versionName="1.2">
  <uses-sdk android:minSdkVersion="22" android:targetSdkVersion="22"/>
  <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS"/>
+ <uses-permission android:name="android.permission.INTERNET"/>
  <application android:label="Nima TV Classic" android:icon="@drawable/icon" android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen" android:allowBackup="false">
   <activity android:name=".Home" android:exported="true" android:screenOrientation="landscape" android:launchMode="singleTask" android:configChanges="orientation|screenSize|screenLayout|keyboardHidden">
    <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.HOME"/><category android:name="android.intent.category.DEFAULT"/></intent-filter>
@@ -74,6 +75,60 @@ public class HomeBridge extends AccessibilityService {
   }
  }
  @Override public void onInterrupt(){}
+}
+EOF
+cat > src/nima/tv/classic/LocalAdb.java <<'EOF'
+package nima.tv.classic;
+import android.content.Context;
+import android.util.Base64;
+import java.io.*;
+import java.net.*;
+import java.nio.*;
+import java.security.*;
+import java.security.interfaces.*;
+import java.security.spec.*;
+import java.math.BigInteger;
+import javax.crypto.Cipher;
+final class LocalAdb implements Closeable {
+ static final int CNXN=0x4e584e43,AUTH=0x48545541,OPEN=0x4e45504f,OKAY=0x59414b4f,WRTE=0x45545257,CLSE=0x45534c43;
+ Socket socket; DataInputStream in; OutputStream out;
+ static final class Msg {int cmd,a,b;byte[] data;}
+ static byte[] readFile(File f)throws IOException{try(InputStream i=new FileInputStream(f)){ByteArrayOutputStream b=new ByteArrayOutputStream();byte[] buf=new byte[4096];int n;while((n=i.read(buf))!=-1)b.write(buf,0,n);return b.toByteArray();}}
+ static void save(File f,byte[] v)throws IOException{try(OutputStream o=new FileOutputStream(f)){o.write(v);}}
+ static synchronized KeyPair key(Context c)throws Exception{
+  File a=new File(c.getFilesDir(),"adb-private.pk8"),b=new File(c.getFilesDir(),"adb-public.x509");KeyFactory k=KeyFactory.getInstance("RSA");
+  if(a.exists()&&b.exists())return new KeyPair(k.generatePublic(new X509EncodedKeySpec(readFile(b))),k.generatePrivate(new PKCS8EncodedKeySpec(readFile(a))));
+  KeyPairGenerator gen=KeyPairGenerator.getInstance("RSA");gen.initialize(2048);KeyPair p=gen.generateKeyPair();save(a,p.getPrivate().getEncoded());save(b,p.getPublic().getEncoded());return p;
+ }
+ static void little(ByteBuffer b,BigInteger x,int n){for(int i=0;i<n;i++)b.put(x.shiftRight(8*i).byteValue());}
+ static byte[] publicKey(KeyPair k)throws Exception{
+  RSAPublicKey p=(RSAPublicKey)k.getPublic();BigInteger n=p.getModulus(),base=BigInteger.ONE.shiftLeft(32);
+  ByteBuffer b=ByteBuffer.allocate(524).order(ByteOrder.LITTLE_ENDIAN);b.putInt(64);b.putInt(n.mod(base).modInverse(base).negate().intValue());little(b,n,256);little(b,BigInteger.ONE.shiftLeft(4096).mod(n),256);b.putInt(p.getPublicExponent().intValue());
+  return (Base64.encodeToString(b.array(),Base64.NO_WRAP)+" nima@firetv\0").getBytes("UTF-8");
+ }
+ static byte[] sign(KeyPair k,byte[] token)throws Exception{
+  if(token.length!=20)throw new IOException("Unexpected ADB auth token");
+  byte[] prefix={0x30,0x21,0x30,0x09,0x06,0x05,0x2b,0x0e,0x03,0x02,0x1a,0x05,0x00,0x04,0x14};
+  Cipher cipher=Cipher.getInstance("RSA/ECB/PKCS1Padding");cipher.init(Cipher.ENCRYPT_MODE,k.getPrivate());cipher.update(prefix);return cipher.doFinal(token);
+ }
+ void send(int cmd,int a,int b,byte[] v)throws IOException{
+  int sum=0;for(byte x:v)sum+=x&255;ByteBuffer h=ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN);h.putInt(cmd).putInt(a).putInt(b).putInt(v.length).putInt(sum).putInt(cmd^(-1));out.write(h.array());out.write(v);out.flush();
+ }
+ Msg recv()throws IOException{
+  byte[] h=new byte[24];in.readFully(h);ByteBuffer b=ByteBuffer.wrap(h).order(ByteOrder.LITTLE_ENDIAN);Msg m=new Msg();m.cmd=b.getInt();m.a=b.getInt();m.b=b.getInt();int n=b.getInt(),sum=b.getInt(),magic=b.getInt();if(magic!=(m.cmd^(-1))||n<0||n>1024*1024)throw new IOException("Invalid ADB packet");m.data=new byte[n];in.readFully(m.data);int check=0;for(byte x:m.data)check+=x&255;if(check!=sum)throw new IOException("ADB checksum");return m;
+ }
+ void connect(Context c)throws Exception{
+  socket=new Socket();socket.connect(new InetSocketAddress("127.0.0.1",5555),3000);socket.setSoTimeout(45000);in=new DataInputStream(socket.getInputStream());out=socket.getOutputStream();
+  send(CNXN,0x01000000,4096,"host::\0".getBytes("UTF-8"));KeyPair k=null;int auth=0;
+  for(int j=0;j<6;j++){Msg m=recv();if(m.cmd==CNXN)return;if(m.cmd!=AUTH||m.a!=1)throw new IOException("ADB handshake rejected");if(k==null)k=key(c);if(auth==0)send(AUTH,2,0,sign(k,m.data));else if(auth==1)send(AUTH,3,0,publicKey(k));else throw new IOException("ADB authorization rejected");auth++;}
+  throw new IOException("ADB connection failed");
+ }
+ String shell(String cmd)throws Exception{
+  send(OPEN,1,0,("shell:"+cmd+"\0").getBytes("UTF-8"));ByteArrayOutputStream result=new ByteArrayOutputStream();int remote=0;boolean opened=false;
+  while(true){Msg m=recv();if(m.cmd==OKAY&&m.b==1){remote=m.a;opened=true;}else if(m.cmd==WRTE&&m.b==1){if(result.size()+m.data.length>512*1024)throw new IOException("Output limit");result.write(m.data);send(OKAY,1,m.a,new byte[0]);}else if(m.cmd==CLSE&&m.b==1){if(opened)send(CLSE,1,m.a,new byte[0]);else throw new IOException("Shell refused");return result.toString("UTF-8");}}
+ }
+ static String run(Context c,String command)throws Exception{try(LocalAdb a=new LocalAdb()){a.connect(c);return a.shell(command);}}
+ public void close()throws IOException{if(socket!=null)socket.close();}
 }
 EOF
 cat > src/nima/tv/classic/Home.java <<'EOF'
@@ -157,7 +212,7 @@ public class Home extends Activity {
     case 4:Frame.lastP=-1;if(Frame.apply(this,100)){SharedPreferences.Editor ed=prefs.edit();for(String k:prefs.getAll().keySet())if(k.startsWith("scale:"))ed.remove(k);ed.putInt("scale:global",100).apply();toast("Reset complete");}else toast(Frame.error);break;
     case 5:boolean enable=!prefs.getBoolean("redirect",false);prefs.edit().putBoolean("redirect",enable).apply();toast("Home redirect "+(enable?"ON — enable accessibility bridge":"OFF"));break;
     case 6:openSettings(Settings.ACTION_ACCESSIBILITY_SETTINGS);break;case 7:openSettings(Settings.ACTION_SETTINGS);break;case 8:appearance();break;case 9:manageHidden();break;case 10:manageInstalled();break;case 11:homeSetup();break;case 12:performance();break;
-    default:new AlertDialog.Builder(this).setTitle("Nima TV Classic 1.1").setMessage("Native launcher for Fire OS 5. Frame profiles use legacy overscan and require ADB WRITE_SECURE_SETTINGS. Some full-screen apps ignore overscan. Optional accessibility bridge uses window-state events only.").setPositiveButton("OK",null).show();
+    default:new AlertDialog.Builder(this).setTitle("Nima TV Classic 1.2").setMessage("Native launcher for Fire OS 5. Frame profiles use legacy overscan and require ADB WRITE_SECURE_SETTINGS. Some full-screen apps ignore overscan. Optional accessibility bridge uses window-state events only.").setPositiveButton("OK",null).show();
    }
   }).setNegativeButton("Back",null).show();
  }
@@ -203,14 +258,28 @@ public class Home extends Activity {
   String[] labels=new String[list.size()];for(int i=0;i<list.size();i++){ApplicationInfo a=list.get(i);labels[i]=getPackageManager().getApplicationLabel(a)+" "+((a.flags&ApplicationInfo.FLAG_SYSTEM)!=0?"[System]":"")+(a.enabled?"":" [Disabled]");}
   new AlertDialog.Builder(this).setTitle("Installed apps").setItems(labels,(d,w)->packageMenu(list.get(w))).setNegativeButton("Back",null).show();
  }
+ boolean protectedPackage(String p){
+  if(!p.matches("[a-zA-Z0-9_.]+")||p.equals(getPackageName())||p.equals("android")||p.startsWith("com.android.")||p.startsWith("com.mediatek.")||p.startsWith("com.google.android."))return true;
+  String[] guard={"tv.launcher","firehomestarter","avod","settings","bluetooth","wifi","venezia","identity","sync","devicecontrol","device.messaging","franktvinput","tv.ime","webview","platform","whisper","dialservice","turnstile","restapi","routing","discovery","katoch","cardinal","kinda","kindleautomatictimezone","tcomm","imp","aca","mas.client","prism","storm","ssdp","rdmapplication","logan","lightning","fdrw","tahoe"};
+  for(String g:guard)if(p.contains(g))return true;return false;
+ }
+ boolean selectableSystem(ApplicationInfo a){
+  if(protectedPackage(a.packageName))return false;
+  String p=a.packageName;
+  return p.equals("com.amazon.kids")||p.equals("com.amazon.tv.freetime")||p.contains("freetime")||p.contains("amazonkids")||getPackageManager().getLaunchIntentForPackage(p)!=null||getPackageManager().getLeanbackLaunchIntentForPackage(p)!=null;
+ }
+ void runAction(String title,String command,boolean offerShell){
+  final ProgressDialog wait=ProgressDialog.show(this,title,"Connecting to local ADB. Accept the debugging prompt if shown.",true,false);
+  new Thread(()->{String result;try{result=LocalAdb.run(this,command);}catch(Exception e){result="Local ADB unavailable: "+e.getMessage();}
+   final String r=result;runOnUiThread(()->{if(isFinishing())return;wait.dismiss();AlertDialog.Builder dialog=new AlertDialog.Builder(this).setTitle(title).setMessage(r.trim().isEmpty()?"No output; verify in Settings.":r.trim()).setPositiveButton("OK",(d,w)->showHome());if(offerShell)dialog.setNeutralButton("Shell command",(d,w)->copy(title,command));dialog.show();});}).start();
+ }
  void packageMenu(ApplicationInfo a){
   final String p=a.packageName;final boolean system=(a.flags&ApplicationInfo.FLAG_SYSTEM)!=0;
   String name=getPackageManager().getApplicationLabel(a).toString();
-  final boolean optional=p.matches("[a-zA-Z0-9_.]+")&&(p.equals("com.amazon.tahoe")||p.equals("com.amazon.kids")||p.equals("com.amazon.tv.freetime"));
   ArrayList<String> ops=new ArrayList<String>();ops.add("App info");ops.add("Hide from Nima TV");
   if(!system&&!p.equals(getPackageName()))ops.add("Uninstall");
-  if(optional){ops.add("Disable (privileged shell)");ops.add("Restore / enable (ADB)");}
-  new AlertDialog.Builder(this).setTitle(name).setItems(ops.toArray(new String[0]),(d,w)->{String op=ops.get(w);if(op.equals("App info"))info(p);else if(op.equals("Hide from Nima TV"))hide(p);else if(op.equals("Uninstall"))uninstall(p);else if(op.startsWith("Disable"))new AlertDialog.Builder(this).setTitle("Disable "+name+"?").setMessage("This can affect related Amazon features. Restore with pm enable "+p+".").setPositiveButton("Show command",(x,y)->copy("Disable app","pm disable "+p)).setNegativeButton("Cancel",null).show();else copy("Restore app","pm enable "+p);}).setNegativeButton("Back",null).show();
+  if(system&&selectableSystem(a))ops.add("Uninstall for user 0 (real removal)");
+  new AlertDialog.Builder(this).setTitle(name+(system&&protectedPackage(p)?" [Protected]":"")).setItems(ops.toArray(new String[0]),(d,w)->{String op=ops.get(w);if(op.equals("App info"))info(p);else if(op.equals("Hide from Nima TV"))hide(p);else if(op.equals("Uninstall"))uninstall(p);else new AlertDialog.Builder(this).setTitle("Uninstall "+name+"?").setMessage("Remove "+p+" for the primary device user, including its user data. The factory APK stays in /system. May require privileged shell; not a hide action. Recovery on Fire OS 5 is not guaranteed without reset. No other apps will be changed.").setPositiveButton("Uninstall",(x,y)->runAction("Uninstall "+name,"pm uninstall --user 0 "+p,true)).setNegativeButton("Cancel",null).show();}).setNegativeButton("Back",null).show();
  }
  void performance(){
   new AlertDialog.Builder(this).setTitle("Performance mode").setMessage("Disable Android window and transition animations. No apps or services will be removed.").setPositiveButton("Enable",(d,w)->animationScales("0")).setNeutralButton("Restore 1x",(d,w)->animationScales("1")).setNegativeButton("Cancel",null).show();
@@ -218,14 +287,21 @@ public class Home extends Activity {
  void animationScales(String value){
   try{boolean ok=true;for(String k:new String[]{"window_animation_scale","transition_animation_scale","animator_duration_scale"})ok=Settings.Global.putString(getContentResolver(),k,value)&&ok;toast(ok?"Animation settings saved":"Permission needed");}catch(Exception e){toast("Grant WRITE_SECURE_SETTINGS via ADB first");}
  }
+ static final String STOCK="com.amazon.tv.launcher/.ui.HomeActivity_vNext",STARTER="com.amazon.firehomestarter";
+ String homeCommand(boolean restore){
+  String guard="if [ \"$(getprop ro.product.device)\" != tank ] || ! getprop ro.build.fingerprint | grep -q 688806320; then echo UNSUPPORTED_BUILD; else ";
+  if(restore)return guard+"pm enable "+STOCK+"; pm enable "+STARTER+"; fi";
+  return guard+"if pm path nima.tv.classic | grep -q package:; then if pm disable "+STARTER+" && pm disable "+STOCK+"; then echo HOME_COMPONENTS_DISABLED; else pm enable "+STOCK+"; pm enable "+STARTER+"; echo FAILED_RESTORED; fi; else echo NIMA_NOT_INSTALLED; fi; fi";
+ }
  void homeSetup(){
-  String[] opts={"Try standard Home chooser","Enable optional Home redirect","Open accessibility settings","Permanent Home setup instructions","Restore instructions"};
+  String[] opts={"Connect local ADB / grant frame permission","Try standard Home chooser","Activate permanent Home (Tank)","Restore Amazon Home","Optional Home redirect","Check Home component state"};
   new AlertDialog.Builder(this).setTitle("Default Home").setItems(opts,(d,w)->{
-   if(w==0){try{startActivity(new Intent(Settings.ACTION_HOME_SETTINGS));}catch(Exception e){toast("Fire OS blocks standard chooser");}}
-   else if(w==1){prefs.edit().putBoolean("redirect",true).apply();openSettings(Settings.ACTION_ACCESSIBILITY_SETTINGS);}
-   else if(w==2)openSettings(Settings.ACTION_ACCESSIBILITY_SETTINGS);
-   else if(w==3)new AlertDialog.Builder(this).setTitle("Tank permanent Home").setMessage("Requires the separate owner-controlled privileged setup for Tank 688806320. See HOME-SETUP.md in the build package. Keep ADB recovery available. Never disable the whole Amazon launcher.").setPositiveButton("OK",null).show();
-   else new AlertDialog.Builder(this).setTitle("Restore Amazon Home").setMessage("Disable Nima Home redirect. Re-enable stock Home components using your authorized setup session before removing Nima TV.").setPositiveButton("Turn redirect off",(x,y)->prefs.edit().putBoolean("redirect",false).apply()).setNegativeButton("Back",null).show();
+   if(w==0)runAction("Local ADB","id; pm grant nima.tv.classic android.permission.WRITE_SECURE_SETTINGS",true);
+   else if(w==1){try{startActivity(new Intent(Settings.ACTION_HOME_SETTINGS));}catch(Exception e){toast("Fire OS blocks standard chooser");}}
+   else if(w==2)new AlertDialog.Builder(this).setTitle("Permanent Home").setMessage("Tank 688806320 only. Confirm Nima TV launches and your phone ADB recovery works first. Disables only the Amazon Home activity and FireHomeStarter. If the shell lacks permission, no root is obtained by this app.").setPositiveButton("Activate",(x,y)->{prefs.edit().putBoolean("redirect",false).apply();runAction("Activate Home",homeCommand(false),true);}).setNegativeButton("Cancel",null).show();
+   else if(w==3)new AlertDialog.Builder(this).setTitle("Restore Amazon Home").setMessage("Re-enable the two Amazon Home components. Keep Nima installed until stock Home works.").setPositiveButton("Restore",(x,y)->{prefs.edit().putBoolean("redirect",false).apply();runAction("Restore Home",homeCommand(true),true);}).setNegativeButton("Cancel",null).show();
+   else if(w==4){prefs.edit().putBoolean("redirect",true).apply();openSettings(Settings.ACTION_ACCESSIBILITY_SETTINGS);}
+   else runAction("Home status","dumpsys package com.amazon.tv.launcher | grep -A 12 disabledComponents; pm list packages -d | grep firehomestarter",false);
   }).setNegativeButton("Back",null).show();
  }
  final String[] themes={"Classic Mountain","Sea Dusk","Beach Cabin Lights","Lake Sunset","Minimal Dark","Custom photo"};
@@ -308,7 +384,7 @@ javac --release 8 -classpath "$PL" -d classes $(find src -name '*.java')
 (cd dex && zip -q ../out/base.apk classes.dex)
 "$BT/zipalign" -f 4 out/base.apk out/aligned.apk
 if [ ! -f out/debug.keystore ]; then keytool -genkeypair -keystore out/debug.keystore -storepass android -keypass android -alias nima -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Nima TV Local Build" -noprompt; fi
-"$BT/apksigner" sign --ks out/debug.keystore --ks-pass pass:android --key-pass pass:android --v1-signing-enabled true --v2-signing-enabled true --out out/NimaTV-Classic-1.1.apk out/aligned.apk
-"$BT/apksigner" verify --min-sdk-version 22 --verbose out/NimaTV-Classic-1.1.apk
-"$BT/aapt" dump badging out/NimaTV-Classic-1.1.apk
-ls -lh out/NimaTV-Classic-1.1.apk
+"$BT/apksigner" sign --ks out/debug.keystore --ks-pass pass:android --key-pass pass:android --v1-signing-enabled true --v2-signing-enabled true --out out/NimaTV-Classic-1.2.apk out/aligned.apk
+"$BT/apksigner" verify --min-sdk-version 22 --verbose out/NimaTV-Classic-1.2.apk
+"$BT/aapt" dump badging out/NimaTV-Classic-1.2.apk
+ls -lh out/NimaTV-Classic-1.2.apk
