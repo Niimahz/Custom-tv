@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
-mkdir -p src/nima/tv/classic res/xml res/drawable out classes dex
+mkdir -p src/nima/tv/classic res/xml res/drawable assets out classes dex
 cat > AndroidManifest.xml <<'EOF'
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="nima.tv.classic" android:versionCode="1" android:versionName="1.0">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="nima.tv.classic" android:versionCode="11" android:versionName="1.1">
  <uses-sdk android:minSdkVersion="22" android:targetSdkVersion="22"/>
  <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS"/>
  <application android:label="Nima TV Classic" android:icon="@drawable/icon" android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen" android:allowBackup="false">
@@ -69,7 +69,7 @@ public class HomeBridge extends AccessibilityService {
    if(now-lastHome>1200){lastHome=now;try{startActivity(new Intent(this,Home.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_CLEAR_TOP));}catch(Exception ignored){}}
    return;
   }
-  if(p.equals(getPackageName()) || Frame.prefs(this).contains("scale:"+p)){
+  if(!p.equals("com.android.systemui") && !p.equals("android") && !p.equals("com.amazon.tv.launcher") && (p.equals(getPackageName()) || getPackageManager().getLaunchIntentForPackage(p)!=null || getPackageManager().getLeanbackLaunchIntentForPackage(p)!=null)){
    Frame.apply(this,Frame.size(this,p));
   }
  }
@@ -102,7 +102,7 @@ public class Home extends Activity {
    Intent q=new Intent(Intent.ACTION_MAIN);q.addCategory(cat);
    for(ResolveInfo a:pm.queryIntentActivities(q,0)){
     String p=a.activityInfo.packageName;
-    if(!p.equals(getPackageName())&&!p.equals("com.amazon.tv.launcher")&&!map.containsKey(p))map.put(p,a);
+    if(!p.equals(getPackageName())&&!p.equals("com.amazon.tv.launcher")&&!hidden().contains(p)&&!map.containsKey(p))map.put(p,a);
    }
   }
   apps=new ArrayList<ResolveInfo>(map.values());Collections.sort(apps,new ResolveInfo.DisplayNameComparator(pm));
@@ -122,7 +122,7 @@ public class Home extends Activity {
   for(ResolveInfo a:apps){if(f.size()>=3)break;f.add(pkg(a));}return f;
  }
  void showHome(){
-  scan();root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(dp(28),dp(16),dp(28),dp(20));root.setBackground(new Mountains());setContentView(root);
+  scan();root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(dp(28),dp(16),dp(28),dp(20));root.setBackground(wallpaper());setContentView(root);
   LinearLayout header=new LinearLayout(this);header.setGravity(Gravity.CENTER_VERTICAL);TextView logo=text("N I M A   T V",17);header.addView(logo,new LinearLayout.LayoutParams(0,-2,1));
   LinearLayout clocks=new LinearLayout(this);clocks.setOrientation(1);clocks.setGravity(Gravity.RIGHT);
   TextClock clock=new TextClock(this);clock.setFormat12Hour("h:mm");clock.setFormat24Hour("HH:mm");clock.setTextSize(44);clock.setTextColor(-1);clocks.addView(clock);
@@ -139,7 +139,7 @@ public class Home extends Activity {
   LinearLayout b=new LinearLayout(this);b.setOrientation(1);b.setGravity(Gravity.CENTER);b.setPadding(dp(6),dp(5),dp(6),dp(5));b.setBackground(bg());b.setFocusable(true);b.setClickable(true);
   ImageView icon=new ImageView(this);icon.setImageDrawable(a.loadIcon(getPackageManager()));b.addView(icon,new LinearLayout.LayoutParams(dp(34),dp(34)));
   TextView title=text(label(a),13);title.setGravity(Gravity.CENTER);title.setSingleLine(true);title.setEllipsize(android.text.TextUtils.TruncateAt.END);b.addView(title,new LinearLayout.LayoutParams(-1,-2));add(parent,b,dp(128),dp(78));
-  b.setOnClickListener(v->launch(a));b.setOnLongClickListener(v->{profile(pkg(a),label(a));return true;});
+  b.setOnClickListener(v->launch(a));b.setOnLongClickListener(v->{appMenu(a);return true;});
  }
  void launch(ResolveInfo a){
   String p=pkg(a);if(!Frame.apply(this,Frame.size(this,p)) && Frame.size(this,p)!=100)toast("Frame permission unavailable. See Settings.");
@@ -150,14 +150,14 @@ public class Home extends Activity {
   new AlertDialog.Builder(this).setTitle("All apps").setItems(names,(d,w)->launch(apps.get(w))).setNegativeButton("Back",null).show();
  }
  void settings(){
-  String[] opts={"Choose home apps","Display profiles","Global default size","Home screen size","Reset display to 100%","Enable Home button redirect","Accessibility / Home bridge","Fire TV settings","About"};
+  String[] opts={"Choose home apps","Display profiles","Global default size","Home screen size","Reset display to 100%","Enable Home button redirect","Accessibility / Home bridge","Fire TV settings","Appearance","Hidden apps","Manage installed apps","Default Home setup","About"};
   new AlertDialog.Builder(this).setTitle("Nima TV Settings").setItems(opts,(d,w)->{
    switch(w){
     case 0:choose();break;case 1:profiles();break;case 2:profile("global","Global default");break;case 3:profile(getPackageName(),"Home");break;
     case 4:Frame.lastP=-1;if(Frame.apply(this,100)){SharedPreferences.Editor ed=prefs.edit();for(String k:prefs.getAll().keySet())if(k.startsWith("scale:"))ed.remove(k);ed.putInt("scale:global",100).apply();toast("Reset complete");}else toast(Frame.error);break;
     case 5:boolean enable=!prefs.getBoolean("redirect",false);prefs.edit().putBoolean("redirect",enable).apply();toast("Home redirect "+(enable?"ON — enable accessibility bridge":"OFF"));break;
-    case 6:openSettings(Settings.ACTION_ACCESSIBILITY_SETTINGS);break;case 7:openSettings(Settings.ACTION_SETTINGS);break;
-    default:new AlertDialog.Builder(this).setTitle("Nima TV Classic 1.0").setMessage("Native launcher for Fire OS 5. Frame profiles use legacy overscan and require ADB WRITE_SECURE_SETTINGS. Some full-screen apps ignore overscan. Optional accessibility bridge uses window-state events only.").setPositiveButton("OK",null).show();
+    case 6:openSettings(Settings.ACTION_ACCESSIBILITY_SETTINGS);break;case 7:openSettings(Settings.ACTION_SETTINGS);break;case 8:appearance();break;case 9:manageHidden();break;case 10:manageInstalled();break;case 11:homeSetup();break;
+    default:new AlertDialog.Builder(this).setTitle("Nima TV Classic 1.1").setMessage("Native launcher for Fire OS 5. Frame profiles use legacy overscan and require ADB WRITE_SECURE_SETTINGS. Some full-screen apps ignore overscan. Optional accessibility bridge uses window-state events only.").setPositiveButton("OK",null).show();
    }
   }).setNegativeButton("Back",null).show();
  }
@@ -179,6 +179,84 @@ public class Home extends Activity {
   AlertDialog.Builder d=new AlertDialog.Builder(this).setTitle(title+" — frame size").setView(l).setPositiveButton("Save",(a,b)->{int pct=60+s.getProgress();prefs.edit().putInt("scale:"+p,pct).apply();if(p.equals("global")||p.equals(getPackageName())){Frame.lastP=-1;if(!Frame.apply(this,Frame.size(this,getPackageName())))toast("Saved; permission needed: "+Frame.error);else toast("Saved");}else toast("Saved — applied when app opens");}).setNegativeButton("Cancel",null);
   if(!p.equals("global"))d.setNeutralButton("Use global",(a,b)->{prefs.edit().remove("scale:"+p).apply();if(p.equals(getPackageName()))Frame.apply(this,Frame.size(this,p));});d.show();s.requestFocus();
  }
+ Set<String> hidden(){return new HashSet<String>(prefs.getStringSet("hidden",Collections.<String>emptySet()));}
+ void hide(String p){Set<String> h=hidden();h.add(p);prefs.edit().putStringSet("hidden",h).apply();showHome();}
+ void manageHidden(){
+  final ArrayList<String> h=new ArrayList<String>(hidden());Collections.sort(h);
+  if(h.isEmpty()){toast("No hidden apps");return;}
+  String[] names=new String[h.size()];for(int i=0;i<h.size();i++){try{names[i]=getPackageManager().getApplicationLabel(getPackageManager().getApplicationInfo(h.get(i),0)).toString();}catch(Exception e){names[i]=h.get(i);}}
+  new AlertDialog.Builder(this).setTitle("Unhide app").setItems(names,(d,w)->{Set<String> n=hidden();n.remove(h.get(w));prefs.edit().putStringSet("hidden",n).apply();showHome();}).setNegativeButton("Back",null).show();
+ }
+ void copy(String title,String cmd){
+  ((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText(title,cmd));
+  new AlertDialog.Builder(this).setTitle(title).setMessage(cmd+"\n\nCopied. Run in an authorized ADB shell. No changes have been made yet.").setPositiveButton("OK",null).show();
+ }
+ void info(String p){try{startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,android.net.Uri.parse("package:"+p)));}catch(Exception e){toast("App info unavailable");}}
+ void uninstall(String p){try{startActivity(new Intent(Intent.ACTION_DELETE,android.net.Uri.parse("package:"+p)));}catch(Exception e){toast("Uninstall not available");}}
+ void appMenu(ResolveInfo a){
+  final String p=pkg(a);String[] actions={"Open","Frame size","Toggle favorite","Hide","App info / uninstall","Manage package"};
+  new AlertDialog.Builder(this).setTitle(label(a)).setItems(actions,(d,w)->{switch(w){case 0:launch(a);break;case 1:profile(p,label(a));break;case 2:Set<String> f=favorites();if(!f.remove(p))f.add(p);prefs.edit().putStringSet("favorites",f).apply();showHome();break;case 3:hide(p);break;case 4:info(p);break;case 5:packageMenu(a.activityInfo.applicationInfo);break;}}).setNegativeButton("Back",null).show();
+ }
+ void manageInstalled(){
+  final ArrayList<ApplicationInfo> list=new ArrayList<ApplicationInfo>(getPackageManager().getInstalledApplications(PackageManager.GET_DISABLED_COMPONENTS));
+  Collections.sort(list,new ApplicationInfo.DisplayNameComparator(getPackageManager()));
+  String[] labels=new String[list.size()];for(int i=0;i<list.size();i++){ApplicationInfo a=list.get(i);labels[i]=getPackageManager().getApplicationLabel(a)+" "+((a.flags&ApplicationInfo.FLAG_SYSTEM)!=0?"[System]":"")+(a.enabled?"":" [Disabled]");}
+  new AlertDialog.Builder(this).setTitle("Installed apps").setItems(labels,(d,w)->packageMenu(list.get(w))).setNegativeButton("Back",null).show();
+ }
+ void packageMenu(ApplicationInfo a){
+  final String p=a.packageName;final boolean system=(a.flags&ApplicationInfo.FLAG_SYSTEM)!=0;
+  String name=getPackageManager().getApplicationLabel(a).toString();
+  final boolean optional=p.matches("[a-zA-Z0-9_.]+")&&(p.equals("com.amazon.avod")||p.equals("com.amazon.avod.thirdpartyclient")||p.equals("com.amazon.tahoe")||p.equals("com.amazon.kids")||p.equals("com.amazon.tv.freetime"));
+  ArrayList<String> ops=new ArrayList<String>();ops.add("App info");ops.add("Hide from Nima TV");
+  if(!system&&!p.equals(getPackageName()))ops.add("Uninstall");
+  if(optional){ops.add("Disable for user 0 (ADB)");ops.add("Restore / enable (ADB)");}
+  new AlertDialog.Builder(this).setTitle(name).setItems(ops.toArray(new String[0]),(d,w)->{String op=ops.get(w);if(op.equals("App info"))info(p);else if(op.equals("Hide from Nima TV"))hide(p);else if(op.equals("Uninstall"))uninstall(p);else if(op.startsWith("Disable"))new AlertDialog.Builder(this).setTitle("Disable "+name+"?").setMessage("This can affect related Amazon features. Restore with pm enable "+p+".").setPositiveButton("Show command",(x,y)->copy("Disable app","pm disable-user --user 0 "+p)).setNegativeButton("Cancel",null).show();else copy("Restore app","pm enable "+p);}).setNegativeButton("Back",null).show();
+ }
+ void homeSetup(){
+  String[] opts={"Try standard Home chooser","Enable optional Home redirect","Open accessibility settings","Permanent Home setup instructions","Restore instructions"};
+  new AlertDialog.Builder(this).setTitle("Default Home").setItems(opts,(d,w)->{
+   if(w==0){try{startActivity(new Intent(Settings.ACTION_HOME_SETTINGS));}catch(Exception e){toast("Fire OS blocks standard chooser");}}
+   else if(w==1){prefs.edit().putBoolean("redirect",true).apply();openSettings(Settings.ACTION_ACCESSIBILITY_SETTINGS);}
+   else if(w==2)openSettings(Settings.ACTION_ACCESSIBILITY_SETTINGS);
+   else if(w==3)new AlertDialog.Builder(this).setTitle("Tank permanent Home").setMessage("Requires the separate owner-controlled privileged setup for Tank 688806320. See HOME-SETUP.md in the build package. Keep ADB recovery available. Never disable the whole Amazon launcher.").setPositiveButton("OK",null).show();
+   else new AlertDialog.Builder(this).setTitle("Restore Amazon Home").setMessage("Disable Nima Home redirect. Re-enable stock Home components using your authorized setup session before removing Nima TV.").setPositiveButton("Turn redirect off",(x,y)->prefs.edit().putBoolean("redirect",false).apply()).setNegativeButton("Back",null).show();
+  }).setNegativeButton("Back",null).show();
+ }
+ final String[] themes={"Classic Mountain","Sea Dusk","Beach Cabin Lights","Lake Sunset","Minimal Dark","Custom photo"};
+ void appearance(){
+  String[] opts={"Theme","Background brightness","Import own photo"};
+  new AlertDialog.Builder(this).setTitle("Appearance").setItems(opts,(d,w)->{
+   if(w==0)new AlertDialog.Builder(this).setTitle("Choose theme").setSingleChoiceItems(themes,prefs.getInt("theme",0),(x,y)->{prefs.edit().putInt("theme",y).apply();x.dismiss();showHome();}).setNegativeButton("Cancel",null).show();
+   else if(w==1){SeekBar b=new SeekBar(this);b.setMax(70);b.setProgress(prefs.getInt("dim",15));new AlertDialog.Builder(this).setTitle("Background dim").setView(b).setPositiveButton("Save",(x,y)->{prefs.edit().putInt("dim",b.getProgress()).apply();showHome();}).setNegativeButton("Cancel",null).show();}
+   else {try{Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);i.setType("image/*");startActivityForResult(i,71);}catch(Exception e){toast("No file picker installed");}}
+  }).setNegativeButton("Back",null).show();
+ }
+ @Override protected void onActivityResult(int r,int result,Intent data){super.onActivityResult(r,result,data);if(r!=71||result!=RESULT_OK||data==null||data.getData()==null)return;
+  try{
+   android.net.Uri u=data.getData();BitmapFactory.Options o=new BitmapFactory.Options();o.inJustDecodeBounds=true;
+   try(java.io.InputStream in=getContentResolver().openInputStream(u)){BitmapFactory.decodeStream(in,null,o);}
+   if(o.outWidth<=0||o.outHeight<=0)throw new java.io.IOException("Invalid image");
+   int sample=1;while(Math.max(o.outWidth,o.outHeight)/sample>1600)sample*=2;o.inJustDecodeBounds=false;o.inSampleSize=sample;
+   Bitmap b;try(java.io.InputStream in=getContentResolver().openInputStream(u)){b=BitmapFactory.decodeStream(in,null,o);}
+   if(b==null)throw new java.io.IOException("Decode failed");
+   try(java.io.FileOutputStream out=openFileOutput("wall.jpg",MODE_PRIVATE)){b.compress(Bitmap.CompressFormat.JPEG,85,out);}finally{b.recycle();}
+   prefs.edit().putInt("theme",5).apply();showHome();
+  }catch(Exception e){toast("Photo import failed: "+e.getMessage());}
+ }
+ Drawable wallpaper(){
+  final int t=prefs.getInt("theme",0);Bitmap b=null;
+  try{if(t==5)b=BitmapFactory.decodeFile(new java.io.File(getFilesDir(),"wall.jpg").getPath());else if(t>=1&&t<=3){try(java.io.InputStream in=getAssets().open("wall"+t+".jpg")){b=BitmapFactory.decodeStream(in);}}}catch(Exception ignored){}
+  final Bitmap photo=b;final int dim=prefs.getInt("dim",15);
+  if(t==0&&dim==0)return new Mountains();
+  return new Drawable(){
+   final Paint p=new Paint(Paint.FILTER_BITMAP_FLAG);final Mountains mountain=new Mountains();
+   @Override public void draw(Canvas c){Rect r=getBounds();if(photo!=null){float scale=Math.max(r.width()/(float)photo.getWidth(),r.height()/(float)photo.getHeight());float w=photo.getWidth()*scale,h=photo.getHeight()*scale;c.save();c.clipRect(r);c.drawBitmap(photo,null,new RectF(r.centerX()-w/2,r.centerY()-h/2,r.centerX()+w/2,r.centerY()+h/2),p);c.restore();}
+   else if(t==0||t==5){mountain.setBounds(r);mountain.draw(c);}
+   else{int[][] colors={{0xff192d48,0xffb58483},{0xff162a3b,0xffbb8b5a},{0xff173b49,0xff77938d},{0xff111923,0xff243443}};int[] cc=colors[Math.min(3,t-1)];p.setShader(new LinearGradient(r.left,r.top,r.right,r.bottom,cc,null,Shader.TileMode.CLAMP));c.drawRect(r,p);p.setShader(null);if(t<=3){p.setColor(0xffeac696);c.drawCircle(r.left+r.width()*.76f,r.top+r.height()*.32f,r.height()*.075f,p);p.setColor(0xff193b49);c.drawRect(r.left,r.top+r.height()*.62f,r.right,r.bottom,p);if(t==2){float x=r.left+r.width()*.66f,y=r.top+r.height()*.52f;p.setColor(0xff332a25);c.drawRect(x,y,x+r.width()*.16f,y+r.height()*.18f,p);p.setColor(0xffffd68b);c.drawRect(x+r.width()*.04f,y+r.height()*.035f,x+r.width()*.075f,y+r.height()*.11f,p);}}}
+   p.setColor((Math.round(dim*255/100f)<<24));c.drawRect(r,p);}
+   @Override public void setAlpha(int a){}@Override public void setColorFilter(ColorFilter f){}@Override public int getOpacity(){return PixelFormat.OPAQUE;}
+  };
+ }
  final class Mountains extends Drawable {
   Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
   @Override public void draw(Canvas c){Rect b=getBounds();c.save();c.translate(b.left,b.top);c.scale(b.width()/1000f,b.height()/562f);
@@ -197,13 +275,34 @@ EOF
 SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
 BT="$SDK/build-tools/35.0.0"
 PL="$SDK/platforms/android-35/android.jar"
-"$BT/aapt" package -f -M AndroidManifest.xml -S res -I "$PL" -F out/base.apk
-javac -source 8 -target 8 -bootclasspath "$PL" -d classes $(find src -name '*.java')
+# Download only at build time. Offline vector fallback is always available.
+python3 - <<'PY'
+import urllib.request, urllib.parse, hashlib, os, subprocess
+photos=['Beach sunset (Unsplash).jpg','Beach hut on stilts (Unsplash).jpg','Sunset over lake.jpg']
+for i,name in enumerate(photos,1):
+ n=name.replace(' ','_')
+ h=hashlib.md5(n.encode()).hexdigest()
+ url='https://upload.wikimedia.org/wikipedia/commons/'+h[0]+'/'+h[:2]+'/'+urllib.parse.quote(n)
+ try:
+  req=urllib.request.Request(url,headers={'User-Agent':'NimaTVClassic/1.1 wallpaper build (public CC0 photos)'})
+  with urllib.request.urlopen(req,timeout=12) as r: data=r.read(15*1024*1024+1)
+  if len(data)>15*1024*1024: raise ValueError('Too large')
+  tmp='out/photo%d.jpg'%i
+  open(tmp,'wb').write(data)
+  from PIL import Image
+  with Image.open(tmp) as im:
+   im.thumbnail((1280,720))
+   im.convert('RGB').save('assets/wall%d.jpg'%i,quality=80,optimize=True)
+  print('Embedded photo',i,name)
+ except Exception as e: print('Photo fallback',i,str(e))
+PY
+"$BT/aapt" package -f -M AndroidManifest.xml -S res -A assets -I "$PL" -F out/base.apk
+javac --release 8 -classpath "$PL" -d classes $(find src -name '*.java')
 "$BT/d8" --min-api 22 --lib "$PL" --output dex $(find classes -name '*.class')
 (cd dex && zip -q ../out/base.apk classes.dex)
 "$BT/zipalign" -f 4 out/base.apk out/aligned.apk
 if [ ! -f out/debug.keystore ]; then keytool -genkeypair -keystore out/debug.keystore -storepass android -keypass android -alias nima -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Nima TV Local Build" -noprompt; fi
-"$BT/apksigner" sign --ks out/debug.keystore --ks-pass pass:android --key-pass pass:android --v1-signing-enabled true --v2-signing-enabled true --out out/NimaTV-Classic-1.0.apk out/aligned.apk
-"$BT/apksigner" verify --min-sdk-version 22 --verbose out/NimaTV-Classic-1.0.apk
-"$BT/aapt" dump badging out/NimaTV-Classic-1.0.apk
-ls -lh out/NimaTV-Classic-1.0.apk
+"$BT/apksigner" sign --ks out/debug.keystore --ks-pass pass:android --key-pass pass:android --v1-signing-enabled true --v2-signing-enabled true --out out/NimaTV-Classic-1.1.apk out/aligned.apk
+"$BT/apksigner" verify --min-sdk-version 22 --verbose out/NimaTV-Classic-1.1.apk
+"$BT/aapt" dump badging out/NimaTV-Classic-1.1.apk
+ls -lh out/NimaTV-Classic-1.1.apk
