@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
-mkdir -p src/nima/tv/classic res/xml res/drawable assets out classes dex
+mkdir -p src/nima/tv/classic res/xml res/drawable assets out classes dex homeclasses homedex
 cat > AndroidManifest.xml <<'EOF'
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="nima.tv.classic" android:versionCode="12" android:versionName="1.2">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="nima.tv.classic" android:versionCode="13" android:versionName="1.3">
  <uses-sdk android:minSdkVersion="22" android:targetSdkVersion="22"/>
  <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS"/>
  <uses-permission android:name="android.permission.INTERNET"/>
@@ -131,6 +131,65 @@ final class LocalAdb implements Closeable {
  public void close()throws IOException{if(socket!=null)socket.close();}
 }
 EOF
+cat > src/nima/tv/classic/TankMaintenance.java <<'EOF'
+package nima.tv.classic;
+import android.content.*;
+import android.os.*;
+import java.io.*;
+final class TankMaintenance {
+ static final String BUILD="288.6.8.8_user_688806320";
+ static final String STOCK="com.amazon.tv.launcher/.ui.HomeActivity_vNext", STARTER="com.amazon.firehomestarter";
+ static String check() {
+  if(!"tank".equals(android.os.Build.DEVICE)||!BUILD.equals(android.os.Build.VERSION.INCREMENTAL))return "Unsupported device/build: "+android.os.Build.DEVICE+" / "+android.os.Build.VERSION.INCREMENTAL;
+  try{String v=read(new File("/proc/version")).trim();if(!v.startsWith("Linux version 3.10.54+")||!v.contains("Apr 27")||!v.contains("2025"))return "Unsupported kernel: "+v;}
+  catch(Exception e){return "Cannot verify kernel: "+e;}
+  return "";
+ }
+ static String read(File f)throws IOException{try(InputStream in=new FileInputStream(f)){ByteArrayOutputStream o=new ByteArrayOutputStream();byte[] b=new byte[2048];int n;while((n=in.read(b))!=-1){o.write(b,0,n);if(o.size()>262144)throw new IOException("Output limit");}return o.toString("UTF-8");}}
+ static File extract(Context c,String name,boolean executable)throws IOException{
+  File f=new File(c.getFilesDir(),name);
+  try(InputStream in=c.getAssets().open(name);FileOutputStream out=new FileOutputStream(f)){byte[] b=new byte[4096];int n;while((n=in.read(b))!=-1)out.write(b,0,n);out.getFD().sync();}
+  if(executable&&!f.setExecutable(true,true))throw new IOException("Cannot set execute permission");
+  return f;
+ }
+ static String quote(String s){return "'"+s.replace("'","'\"'\"'")+"'";}
+ static String action(Context c,String op,String pkg)throws Exception{
+  String guard=check();if(!guard.isEmpty())return guard;
+  if(!op.equals("activate")&&!op.equals("restore")&&!op.equals("remove"))return "Unsupported action";
+  if(op.equals("remove")&&(pkg==null||!pkg.matches("[a-zA-Z0-9_.]+")))return "Invalid package";
+  if(SystemClock.elapsedRealtime()<60000)return "Device is still starting. Reopen this menu after startup.";
+  String boot;
+  try{boot=read(new File("/proc/sys/kernel/random/boot_id")).trim();}catch(Exception e){return "Cannot verify boot session. No changes made: "+e;}
+  if(boot.length()<20)return "Cannot verify boot session. No changes made.";
+  SharedPreferences p=c.getSharedPreferences("maintenance",0);
+  if(boot.equals(p.getString("attempt_boot","")))return "Already attempted maintenance this boot. Reboot cleanly before attempting another operation.";
+  File bin=extract(c,"tank-maintenance",true), dex=extract(c,"sethome.dex",false);
+  String helper="CLASSPATH="+quote(dex.getAbsolutePath())+" app_process /system/bin nima.tv.classic.SetHome ";
+  String restore="pm enable "+STOCK+"; pm enable "+STARTER+"; "+helper+"clear";
+  String cmd;
+  if(op.equals("activate"))cmd="if pm path nima.tv.classic | grep -q package:; then if pm disable "+STARTER+" && pm disable "+STOCK+" && "+helper+"claim; then echo NIMA_HOME_CONFIGURED; else "+restore+"; echo NIMA_HOME_FAILED_ROLLBACK_ATTEMPTED; fi; else echo NIMA_NOT_INSTALLED; fi";
+  else if(op.equals("restore"))cmd=restore+"; echo NIMA_RESTORE_ATTEMPTED";
+  else cmd="pm uninstall --user 0 "+pkg;
+  cmd="if [ \"$(id -u)\" = 0 ]; then echo NIMA_ROOT_CONFIRMED; "+cmd+"; sync; echo NIMA_ACTION_DONE; else echo NIMA_ROOT_NOT_OBTAINED; fi";
+  if(!p.edit().putString("attempt_boot",boot).commit())return "Cannot store safety marker. No changes made.";
+  Process process=null;
+  File log=new File(c.getFilesDir(),"maintenance.log");
+  try{
+   process=new ProcessBuilder(bin.getAbsolutePath(),"-c",cmd).redirectErrorStream(true).start();
+   final Process pr=process;
+   Thread reader=new Thread(()->{try(InputStream in=pr.getInputStream();FileOutputStream out=new FileOutputStream(log)){byte[] b=new byte[2048];int n,total=0;while((n=in.read(b))!=-1){if(total<262144)out.write(b,0,Math.min(n,262144-total));total+=n;}}catch(IOException ignored){}});
+   reader.start();
+   long end=SystemClock.elapsedRealtime()+65000;boolean exited=false;
+   while(SystemClock.elapsedRealtime()<end){try{pr.exitValue();exited=true;break;}catch(IllegalThreadStateException e){Thread.sleep(250);}}
+   if(!exited){pr.destroy();reader.join(2000);return "Maintenance timed out. Do not retry until a clean reboot. Check Home state first.\n"+(log.exists()?read(log):"");}
+   reader.join(2000);
+   String result=log.exists()?read(log):"";
+   if(!result.contains("NIMA_ROOT_CONFIRMED"))return "No confirmed root; do not retry until a clean reboot.\n"+result;
+   return result+"\nRoot session may leave SELinux permissive until reboot. Verify operation and reboot cleanly before another action.";
+  }finally{if(process!=null)process.destroy();bin.delete();dex.delete();}
+ }
+}
+EOF
 cat > src/nima/tv/classic/Home.java <<'EOF'
 package nima.tv.classic;
 import android.app.*;
@@ -212,7 +271,7 @@ public class Home extends Activity {
     case 4:Frame.lastP=-1;if(Frame.apply(this,100)){SharedPreferences.Editor ed=prefs.edit();for(String k:prefs.getAll().keySet())if(k.startsWith("scale:"))ed.remove(k);ed.putInt("scale:global",100).apply();toast("Reset complete");}else toast(Frame.error);break;
     case 5:boolean enable=!prefs.getBoolean("redirect",false);prefs.edit().putBoolean("redirect",enable).apply();toast("Home redirect "+(enable?"ON — enable accessibility bridge":"OFF"));break;
     case 6:openSettings(Settings.ACTION_ACCESSIBILITY_SETTINGS);break;case 7:openSettings(Settings.ACTION_SETTINGS);break;case 8:appearance();break;case 9:manageHidden();break;case 10:manageInstalled();break;case 11:homeSetup();break;case 12:performance();break;
-    default:new AlertDialog.Builder(this).setTitle("Nima TV Classic 1.2").setMessage("Native launcher for Fire OS 5. Frame profiles use legacy overscan and require ADB WRITE_SECURE_SETTINGS. Some full-screen apps ignore overscan. Optional accessibility bridge uses window-state events only.").setPositiveButton("OK",null).show();
+    default:new AlertDialog.Builder(this).setTitle("Nima TV Classic 1.3").setMessage("Native launcher for Fire OS 5. Frame profiles use legacy overscan and require ADB WRITE_SECURE_SETTINGS. Some full-screen apps ignore overscan. Optional accessibility bridge uses window-state events only.").setPositiveButton("OK",null).show();
    }
   }).setNegativeButton("Back",null).show();
  }
@@ -279,7 +338,7 @@ public class Home extends Activity {
   ArrayList<String> ops=new ArrayList<String>();ops.add("App info");ops.add("Hide from Nima TV");
   if(!system&&!p.equals(getPackageName()))ops.add("Uninstall");
   if(system&&selectableSystem(a))ops.add("Uninstall for user 0 (real removal)");
-  new AlertDialog.Builder(this).setTitle(name+(system&&protectedPackage(p)?" [Protected]":"")).setItems(ops.toArray(new String[0]),(d,w)->{String op=ops.get(w);if(op.equals("App info"))info(p);else if(op.equals("Hide from Nima TV"))hide(p);else if(op.equals("Uninstall"))uninstall(p);else new AlertDialog.Builder(this).setTitle("Uninstall "+name+"?").setMessage("Remove "+p+" for the primary device user, including its user data. The factory APK stays in /system. May require privileged shell; not a hide action. Recovery on Fire OS 5 is not guaranteed without reset. No other apps will be changed.").setPositiveButton("Uninstall",(x,y)->runAction("Uninstall "+name,"pm uninstall --user 0 "+p,true)).setNegativeButton("Cancel",null).show();}).setNegativeButton("Back",null).show();
+  new AlertDialog.Builder(this).setTitle(name+(system&&protectedPackage(p)?" [Protected]":"")).setItems(ops.toArray(new String[0]),(d,w)->{String op=ops.get(w);if(op.equals("App info"))info(p);else if(op.equals("Hide from Nima TV"))hide(p);else if(op.equals("Uninstall"))uninstall(p);else new AlertDialog.Builder(this).setTitle("Uninstall "+name+"?").setMessage("Remove "+p+" for the primary device user, including its user data. The factory APK stays in /system. Uses one-shot maintenance and may require a reboot first; not a hide action. Recovery on Fire OS 5 is not guaranteed without reset. No other apps will be changed.").setPositiveButton("Uninstall",(x,y)->maintenance("Uninstall "+name,"remove",p)).setNegativeButton("Cancel",null).show();}).setNegativeButton("Back",null).show();
  }
  void performance(){
   new AlertDialog.Builder(this).setTitle("Performance mode").setMessage("Disable Android window and transition animations. No apps or services will be removed.").setPositiveButton("Enable",(d,w)->animationScales("0")).setNeutralButton("Restore 1x",(d,w)->animationScales("1")).setNegativeButton("Cancel",null).show();
@@ -293,15 +352,21 @@ public class Home extends Activity {
   if(restore)return guard+"pm enable "+STOCK+"; pm enable "+STARTER+"; fi";
   return guard+"if pm path nima.tv.classic | grep -q package:; then if pm disable "+STARTER+" && pm disable "+STOCK+"; then echo HOME_COMPONENTS_DISABLED; else pm enable "+STOCK+"; pm enable "+STARTER+"; echo FAILED_RESTORED; fi; else echo NIMA_NOT_INSTALLED; fi; fi";
  }
+ void maintenance(String title,String op,String pkg){
+  String guard=TankMaintenance.check();if(!guard.isEmpty()){toast(guard);return;}
+  final ProgressDialog wait=ProgressDialog.show(this,title,"One-shot maintenance. The stick may restart. Do not unplug it.",true,false);
+  new Thread(()->{String result;try{result=TankMaintenance.action(this,op,pkg);}catch(Exception e){result="Maintenance error: "+e+"\nDo not retry before a clean reboot.";}
+   final String r=result;runOnUiThread(()->{if(isFinishing())return;wait.dismiss();new AlertDialog.Builder(this).setTitle(title).setMessage(r).setPositiveButton("OK",(d,w)->showHome()).show();});}).start();
+ }
  void homeSetup(){
-  String[] opts={"Connect local ADB / grant frame permission","Try standard Home chooser","Activate permanent Home (Tank)","Restore Amazon Home","Optional Home redirect","Check Home component state"};
+  String[] opts={"Check Tank compatibility","Try standard Home chooser","Activate permanent Home (Tank)","Restore Amazon Home","Optional Home redirect","Check current Home"};
   new AlertDialog.Builder(this).setTitle("Default Home").setItems(opts,(d,w)->{
-   if(w==0)runAction("Local ADB","id; pm grant nima.tv.classic android.permission.WRITE_SECURE_SETTINGS",true);
+   if(w==0){String g=TankMaintenance.check();toast(g.isEmpty()?"Exact Tank build detected. Root has not been attempted.":g);}
    else if(w==1){try{startActivity(new Intent(Settings.ACTION_HOME_SETTINGS));}catch(Exception e){toast("Fire OS blocks standard chooser");}}
-   else if(w==2)new AlertDialog.Builder(this).setTitle("Permanent Home").setMessage("Tank 688806320 only. Confirm Nima TV launches and your phone ADB recovery works first. Disables only the Amazon Home activity and FireHomeStarter. If the shell lacks permission, no root is obtained by this app.").setPositiveButton("Activate",(x,y)->{prefs.edit().putBoolean("redirect",false).apply();runAction("Activate Home",homeCommand(false),true);}).setNegativeButton("Cancel",null).show();
-   else if(w==3)new AlertDialog.Builder(this).setTitle("Restore Amazon Home").setMessage("Re-enable the two Amazon Home components. Keep Nima installed until stock Home works.").setPositiveButton("Restore",(x,y)->{prefs.edit().putBoolean("redirect",false).apply();runAction("Restore Home",homeCommand(true),true);}).setNegativeButton("Cancel",null).show();
+   else if(w==2)new AlertDialog.Builder(this).setTitle("Permanent Home").setMessage("Exact Tank build only. One-shot root; a kernel failure can restart the stick. SELinux may remain permissive until reboot. Confirm phone ADB recovery works. Only the two stock Home components are changed.").setPositiveButton("Activate",(x,y)->{prefs.edit().putBoolean("redirect",false).apply();maintenance("Activate Home","activate",null);}).setNegativeButton("Cancel",null).show();
+   else if(w==3)new AlertDialog.Builder(this).setTitle("Restore Amazon Home").setMessage("Re-enable stock Home with one-shot root. Reboot first if maintenance was already attempted this boot. Keep Nima installed until stock Home works.").setPositiveButton("Restore",(x,y)->{prefs.edit().putBoolean("redirect",false).apply();maintenance("Restore Home","restore",null);}).setNegativeButton("Cancel",null).show();
    else if(w==4){prefs.edit().putBoolean("redirect",true).apply();openSettings(Settings.ACTION_ACCESSIBILITY_SETTINGS);}
-   else runAction("Home status","dumpsys package com.amazon.tv.launcher | grep -A 12 disabledComponents; pm list packages -d | grep firehomestarter",false);
+   else {Intent i=new Intent(Intent.ACTION_MAIN);i.addCategory(Intent.CATEGORY_HOME);ResolveInfo r=getPackageManager().resolveActivity(i,PackageManager.MATCH_DEFAULT_ONLY);toast(r==null?"No Home resolved":r.activityInfo.packageName+"/"+r.activityInfo.name);}
   }).setNegativeButton("Back",null).show();
  }
  final String[] themes={"Classic Mountain","Sea Dusk","Beach Cabin Lights","Lake Sunset","Minimal Dark","Custom photo"};
@@ -384,7 +449,7 @@ javac --release 8 -classpath "$PL" -d classes $(find src -name '*.java')
 (cd dex && zip -q ../out/base.apk classes.dex)
 "$BT/zipalign" -f 4 out/base.apk out/aligned.apk
 if [ ! -f out/debug.keystore ]; then keytool -genkeypair -keystore out/debug.keystore -storepass android -keypass android -alias nima -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Nima TV Local Build" -noprompt; fi
-"$BT/apksigner" sign --ks out/debug.keystore --ks-pass pass:android --key-pass pass:android --v1-signing-enabled true --v2-signing-enabled true --out out/NimaTV-Classic-1.2.apk out/aligned.apk
-"$BT/apksigner" verify --min-sdk-version 22 --verbose out/NimaTV-Classic-1.2.apk
-"$BT/aapt" dump badging out/NimaTV-Classic-1.2.apk
-ls -lh out/NimaTV-Classic-1.2.apk
+"$BT/apksigner" sign --ks out/debug.keystore --ks-pass pass:android --key-pass pass:android --v1-signing-enabled true --v2-signing-enabled true --out out/NimaTV-Classic-1.3.apk out/aligned.apk
+"$BT/apksigner" verify --min-sdk-version 22 --verbose out/NimaTV-Classic-1.3.apk
+"$BT/aapt" dump badging out/NimaTV-Classic-1.3.apk
+ls -lh out/NimaTV-Classic-1.3.apk
